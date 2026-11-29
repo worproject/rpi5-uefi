@@ -62,6 +62,19 @@ if [ ${MACHINE_TYPE} != 'aarch64' ]; then
 fi
 
 #
+# Apply the local fixes to the edk2-platforms submodule (its upstream is
+# archived). A patch that is already applied is skipped.
+#
+for patch in patches/edk2-platforms/*.patch; do
+    [ -e "${patch}" ] || continue
+    if git -C edk2-platforms apply --reverse --check "../${patch}" 2>/dev/null; then
+        continue
+    fi
+    echo "Applying ${patch}"
+    git -C edk2-platforms apply "../${patch}" || exit
+done
+
+#
 # Build TF-A
 #
 pushd arm-trusted-firmware || exit

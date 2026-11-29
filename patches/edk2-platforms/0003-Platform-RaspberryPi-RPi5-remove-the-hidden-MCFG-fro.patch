@@ -1,0 +1,144 @@
+From 833235b9d68e79c429d3364a7ae278ec87ad0573 Mon Sep 17 00:00:00 2001
+From: Gregory Price <gourry@gourry.net>
+Date: Sat, 28 Nov 2026 20:22:39 -0500
+Subject: [PATCH 3/4] Platform/RaspberryPi/RPi5: remove the hidden MCFG from
+ the XSDT
+
+In the default PCIe ECAM mode (DEN0115) the MCFG is hidden at
+ExitBootServices () by clearing its signature, which leaves an XSDT
+entry pointing at a table with an invalid signature. That breaks OSes
+that enumerate every table: Linux cannot export it under
+/sys/firmware/acpi/tables, and the whole directory becomes unreadable
+(EIO), taking every other table with it.
+
+Remove the MCFG's entry from the XSDT instead. This runs inside the
+ExitBootServices () hook, where allocating or freeing memory would
+change the memory map and invalidate the OS loader's map key, so the
+XSDT is edited in place (later entries moved down, length and checksum
+updated) and the table itself stays where it is. Clearing the signature
+remains as a fallback if the entry cannot be found.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Gregory Price <gourry@gourry.net>
+---
+ .../RPi5/Drivers/RpiPlatformDxe/ConfigTable.c | 70 ++++++++++++++++++-
+ .../Drivers/RpiPlatformDxe/RpiPlatformDxe.inf |  1 +
+ 2 files changed, 69 insertions(+), 2 deletions(-)
+
+diff --git a/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/ConfigTable.c b/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/ConfigTable.c
+index bc61e80..da20fbc 100644
+--- a/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/ConfigTable.c
++++ b/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/ConfigTable.c
+@@ -6,6 +6,7 @@
+  *
+  **/
+ 
++#include <Guid/Acpi.h>
+ #include <Guid/RpiPlatformFormSetGuid.h>
+ #include <IndustryStandard/Acpi.h>
+ #include <IndustryStandard/Pci.h>
+@@ -18,6 +19,7 @@
+ #include <Library/MemoryAllocationLib.h>
+ #include <Library/PeCoffGetEntryPointLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
++#include <Library/UefiLib.h>
+ #include <Library/UefiRuntimeServicesTableLib.h>
+ #include <Protocol/AcpiSystemDescriptionTable.h>
+ #include <Protocol/PciIo.h>
+@@ -268,6 +270,60 @@ DsdtFixupPcie (
+   }
+ }
+ 
++/**
++  Remove a table from the XSDT, in place.
++
++  This runs from the ExitBootServices () hook, where allocating or freeing
++  memory would change the memory map and invalidate the OS loader's map
++  key, so the table itself is left where it is and only its XSDT entry is
++  dropped.
++
++  @param[in] Table  The table to remove.
++
++  @retval EFI_SUCCESS    The table is no longer listed in the XSDT.
++  @retval EFI_NOT_FOUND  No XSDT, or the table is not listed in it.
++**/
++STATIC
++EFI_STATUS
++AcpiRemoveTableFromXsdt (
++  IN EFI_ACPI_DESCRIPTION_HEADER  *Table
++  )
++{
++  EFI_STATUS                                    Status;
++  EFI_ACPI_6_3_ROOT_SYSTEM_DESCRIPTION_POINTER  *Rsdp;
++  EFI_ACPI_DESCRIPTION_HEADER                   *Xsdt;
++  UINT8                                         *Entries;
++  UINTN                                         EntryCount;
++  UINTN                                         Index;
++  UINT64                                        Entry;
++
++  Status = EfiGetSystemConfigurationTable (&gEfiAcpi20TableGuid, (VOID **)&Rsdp);
++  if (EFI_ERROR (Status) || (Rsdp == NULL) || (Rsdp->XsdtAddress == 0)) {
++    return EFI_NOT_FOUND;
++  }
++
++  Xsdt       = (EFI_ACPI_DESCRIPTION_HEADER *)(UINTN)Rsdp->XsdtAddress;
++  Entries    = (UINT8 *)(Xsdt + 1);
++  EntryCount = (Xsdt->Length - sizeof (EFI_ACPI_DESCRIPTION_HEADER)) / sizeof (UINT64);
++
++  for (Index = 0; Index < EntryCount; Index++) {
++    // XSDT entries are 64-bit but only 4-byte aligned.
++    CopyMem (&Entry, Entries + Index * sizeof (UINT64), sizeof (UINT64));
++    if (Entry == (UINT64)(UINTN)Table) {
++      CopyMem (
++        Entries + Index * sizeof (UINT64),
++        Entries + (Index + 1) * sizeof (UINT64),
++        (EntryCount - Index - 1) * sizeof (UINT64)
++        );
++      Xsdt->Length -= sizeof (UINT64);
++      AcpiUpdateChecksum ((UINT8 *)Xsdt, Xsdt->Length);
++      return EFI_SUCCESS;
++    }
++  }
++
++  return EFI_NOT_FOUND;
++}
++
+ STATIC
+ EFI_STATUS
+ EFIAPI
+@@ -350,8 +406,18 @@ AcpiFixupPcieEcam (
+     default: // ACPI_PCIE_ECAM_COMPAT_MODE_DEN0115
+       PcieBusMax = PCI_MAX_BUS;
+ 
+-      // MCFG must be hidden.
+-      McfgTable->Header.Header.Signature = 0;
++      //
++      // MCFG must be hidden. Drop it from the XSDT rather than clearing its
++      // signature: an XSDT entry pointing at a table without a valid
++      // signature breaks OSes that enumerate every table (Linux leaves
++      // /sys/firmware/acpi/tables unreadable).
++      //
++      Status = AcpiRemoveTableFromXsdt ((EFI_ACPI_DESCRIPTION_HEADER *)McfgTable);
++      if (EFI_ERROR (Status)) {
++        DEBUG ((DEBUG_ERROR, "%a: Couldn't remove MCFG from the XSDT! Status=%r\n",
++                __func__, Status));
++        McfgTable->Header.Header.Signature = 0;
++      }
+       break;
+   }
+ 
+diff --git a/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/RpiPlatformDxe.inf b/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/RpiPlatformDxe.inf
+index ca2f12d..d667f3c 100644
+--- a/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/RpiPlatformDxe.inf
++++ b/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/RpiPlatformDxe.inf
+@@ -50,6 +50,7 @@
+   UefiDriverEntryPoint
+ 
+ [Guids]
++  gEfiAcpi20TableGuid
+   gRpiPlatformFormSetGuid
+   gEfiEventReadyToBootGuid
+ 
+-- 
+2.56.1
+
