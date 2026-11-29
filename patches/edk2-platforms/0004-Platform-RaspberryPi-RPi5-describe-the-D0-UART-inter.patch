@@ -1,0 +1,134 @@
+From 1b01b1c10e8ad3d4c8f3a507556583b80d6c8123 Mon Sep 17 00:00:00 2001
+From: Gregory Price <gourry@gourry.net>
+Date: Sat, 28 Nov 2026 20:22:39 -0500
+Subject: [PATCH 4/4] Platform/RaspberryPi/RPi5: describe the D0 UART interrupt
+
+The BCM2712 D0 stepping moved the PL011 debug UART's interrupt from SPI
+121 to SPI 120 (GSIV 153 to 152; see the "interrupts" of serial@7d001000
+in bcm2712-rpi-5-b.dtb and bcm2712d0-rpi-5-b.dtb). The SPCR and the
+URT0 device in the DSDT still described 153, so on D0 an OS waits for
+transmit interrupts that never come and its serial console crawls.
+
+Keep 153 as the built-in value and, on D0 (GpioIsBcm2712D0 ()), patch
+the SPCR's GlobalSystemInterrupt and a new URTI name in the DSDT, which
+URT0's _CRS now copies into its interrupt descriptor.
+
+The D0 interrupt number was found by MattP
+(https://github.com/NumberOneGit/edk2-platforms, 5654030569).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Gregory Price <gourry@gourry.net>
+---
+ Platform/RaspberryPi/RPi5/AcpiTables/Dsdt.asl |  7 ++-
+ .../RPi5/Drivers/RpiPlatformDxe/ConfigTable.c | 43 +++++++++++++++++++
+ .../Include/IndustryStandard/Bcm2712.h        |  2 +
+ 3 files changed, 51 insertions(+), 1 deletion(-)
+
+diff --git a/Platform/RaspberryPi/RPi5/AcpiTables/Dsdt.asl b/Platform/RaspberryPi/RPi5/AcpiTables/Dsdt.asl
+index 77d41ef..ec79793 100644
+--- a/Platform/RaspberryPi/RPi5/AcpiTables/Dsdt.asl
++++ b/Platform/RaspberryPi/RPi5/AcpiTables/Dsdt.asl
+@@ -92,12 +92,17 @@ DefinitionBlock ("Dsdt.aml", "DSDT", 2, "RPIFDN", "RPI5    ", 2)
+         Name (_UID, 0x0)
+         Name (_CCA, 0x0)
+ 
++        // Interrupt, patched at boot on steppings where it differs.
++        Name (URTI, PL011_DEBUG_INTERRUPT)
++
+         Method (_CRS, 0x0, Serialized) {
+           Name (RBUF, ResourceTemplate () {
+             QWORDMEMORY_BUF (00, ResourceConsumer)
+-            Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) { PL011_DEBUG_INTERRUPT }
++            Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, , , UIRQ) { PL011_DEBUG_INTERRUPT }
+           })
+           QWORD_SET (00, PL011_DEBUG_BASE_ADDRESS, PL011_DEBUG_LENGTH, 0)
++          CreateDWordField (RBUF, UIRQ._INT, UINT)
++          UINT = URTI
+           Return (RBUF)
+         }
+ 
+diff --git a/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/ConfigTable.c b/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/ConfigTable.c
+index da20fbc..7b1852e 100644
+--- a/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/ConfigTable.c
++++ b/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/ConfigTable.c
+@@ -11,7 +11,9 @@
+ #include <IndustryStandard/Acpi.h>
+ #include <IndustryStandard/Pci.h>
+ #include <IndustryStandard/PeImage.h>
++#include <IndustryStandard/SerialPortConsoleRedirectionTable.h>
+ #include <Library/AcpiLib.h>
++#include <Library/Bcm2712GpioLib.h>
+ #include <Library/BaseLib.h>
+ #include <Library/BaseMemoryLib.h>
+ #include <Library/DebugLib.h>
+@@ -750,6 +752,45 @@ ReclaimMemoryExit:
+   }
+ }
+ 
++/**
++  Describe the PL011 debug UART's interrupt for the SoC stepping: the D0
++  stepping moved it (SPI 120 instead of 121).
++**/
++STATIC
++VOID
++AcpiFixupUart (
++  VOID
++  )
++{
++  EFI_STATUS                                      Status;
++  UINTN                                           TableIndex;
++  UINTN                                           TableKey;
++  EFI_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE  *Spcr;
++
++  if (!GpioIsBcm2712D0 ()) {
++    return;
++  }
++
++  AcpiUpdateSdtNameInteger (mDsdtTable, "URTI", BCM2712D0_PL011_UART0_INTERRUPT);
++  AcpiUpdateChecksum ((UINT8 *)mDsdtTable, mDsdtTable->Length);
++
++  TableIndex = 0;
++  Status = AcpiLocateTableBySignature (
++             mAcpiSdtProtocol,
++             EFI_ACPI_6_3_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE_SIGNATURE,
++             &TableIndex,
++             (EFI_ACPI_DESCRIPTION_HEADER **)&Spcr,
++             &TableKey);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((DEBUG_ERROR, "%a: Couldn't locate ACPI SPCR table! Status=%r\n",
++            __func__, Status));
++    return;
++  }
++
++  Spcr->GlobalSystemInterrupt = BCM2712D0_PL011_UART0_INTERRUPT;
++  AcpiUpdateChecksum ((UINT8 *)Spcr, Spcr->Header.Length);
++}
++
+ STATIC
+ EFI_STATUS
+ EFIAPI
+@@ -805,6 +846,8 @@ InstallAcpiTables (
+ 
+   mAcpiSdtProtocol->Close (TableHandle);
+ 
++  AcpiFixupUart ();
++
+   return EFI_SUCCESS;
+ }
+ 
+diff --git a/Silicon/Broadcom/Bcm27xx/Include/IndustryStandard/Bcm2712.h b/Silicon/Broadcom/Bcm27xx/Include/IndustryStandard/Bcm2712.h
+index 02ccc6d..31cb735 100644
+--- a/Silicon/Broadcom/Bcm27xx/Include/IndustryStandard/Bcm2712.h
++++ b/Silicon/Broadcom/Bcm27xx/Include/IndustryStandard/Bcm2712.h
+@@ -17,6 +17,8 @@
+ 
+ #define BCM2712_PL011_UART0_BASE                          0x107d001000
+ #define BCM2712_PL011_LENGTH                              0x200
++#define BCM2712_PL011_UART0_INTERRUPT                     153
++#define BCM2712D0_PL011_UART0_INTERRUPT                   152
+ 
+ #define BCM2712_BRCMSTB_GIO_BASE                          0x107d508500
+ #define BCM2712_BRCMSTB_GIO_LENGTH                        0x40
+-- 
+2.56.1
+

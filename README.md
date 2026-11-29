@@ -1,7 +1,7 @@
 # End of support notice
 This repository is no longer maintained and has been archived.
 
-The firmware provided here has only been tested on early Raspberry Pi 5B models with the BCM2712C1 SoC. Recent D0 models may require a newer EEPROM firmware, which has been reported to break the graphical output in UEFI and other projects. Given that it used to work before, we view this as a limitation of the latest EEPROM firmware rather than a UEFI issue.
+The firmware provided here was originally tested on early Raspberry Pi 5B models with the BCM2712C1 SoC. Boards with the BCM2712D0 SoC (for example the 2 GB and 16 GB models) failed to boot an OS: the D0 has smaller pin controllers with a different pin map, and the C1 pin tables wrote past them, leaving an SError that the OS takes as soon as it starts. The patches in `patches/edk2-platforms` (applied by `build.sh`) add the D0 pin tables, the D0 UART interrupt, and a fix for the hidden MCFG that broke Linux's view of the ACPI tables; the D0 device tree is shipped alongside the C1 one. They were tested on a 16 GB D0 board; reports from C1 boards are welcome. Recent EEPROM firmware has also been reported to break the graphical output in UEFI.
 
 If you are still interested in running UEFI on these boards, please contact Raspberry Pi for further support.
 

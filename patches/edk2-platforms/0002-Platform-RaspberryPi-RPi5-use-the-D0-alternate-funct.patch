@@ -1,0 +1,68 @@
+From 1a5c82b9e0ec25691633c0c3f7c4110ba1d56047 Mon Sep 17 00:00:00 2001
+From: Gregory Price <gourry@gourry.net>
+Date: Sat, 28 Nov 2026 20:19:51 -0500
+Subject: [PATCH 2/4] Platform/RaspberryPi/RPi5: use the D0 alternate functions
+ for SD pins
+
+The BCM2712 D0 numbers its alternate pin functions differently from
+C0/C1: SD2 is function 1 on GIO 30-35 (4 or 3 on C0/C1), and SD_CARD_G
+is function 4 on AON GIO 5 (6 on C0/C1). Select the D0 values when
+GpioIsBcm2712D0 () reports the D0 stepping.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Gregory Price <gourry@gourry.net>
+---
+ .../RPi5/Drivers/RpiPlatformDxe/Peripherals.c | 22 +++++++++++++------
+ 1 file changed, 15 insertions(+), 7 deletions(-)
+
+diff --git a/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/Peripherals.c b/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/Peripherals.c
+index 994485f..1bc0e4d 100644
+--- a/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/Peripherals.c
++++ b/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/Peripherals.c
+@@ -9,6 +9,7 @@
+ #include <Uefi.h>
+ #include <IndustryStandard/Bcm2712.h>
+ #include <IndustryStandard/Bcm2712Pinctrl.h>
++#include <IndustryStandard/Bcm2712D0Pinctrl.h>
+ #include <Library/Bcm2712GpioLib.h>
+ #include <Library/DebugLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
+@@ -69,21 +70,28 @@ InitGpioPinctrls (
+   )
+ {
+   // SD card detect
+-  GpioSetFunction (BCM2712_GIO_AON, 5, GIO_AON_PIN5_ALT_SD_CARD_G);
++  GpioSetFunction (BCM2712_GIO_AON, 5,
++    GpioIsBcm2712D0 () ? GIO_D0_AON_PIN5_ALT_SD_CARD_G : GIO_AON_PIN5_ALT_SD_CARD_G);
+   GpioSetPull (BCM2712_GIO_AON, 5, BCM2712_GPIO_PIN_PULL_UP);
+ 
+   // Route SDIO to Wi-Fi
+-  GpioSetFunction (BCM2712_GIO, 30, GIO_PIN30_ALT_SD2);
++  GpioSetFunction (BCM2712_GIO, 30,
++    GpioIsBcm2712D0 () ? GIO_D0_PIN30_ALT_SD2 : GIO_PIN30_ALT_SD2);
+   GpioSetPull (BCM2712_GIO, 30, BCM2712_GPIO_PIN_PULL_NONE);
+-  GpioSetFunction (BCM2712_GIO, 31, GIO_PIN31_ALT_SD2);
++  GpioSetFunction (BCM2712_GIO, 31,
++    GpioIsBcm2712D0 () ? GIO_D0_PIN31_ALT_SD2 : GIO_PIN31_ALT_SD2);
+   GpioSetPull (BCM2712_GIO, 31, BCM2712_GPIO_PIN_PULL_UP);
+-  GpioSetFunction (BCM2712_GIO, 32, GIO_PIN32_ALT_SD2);
++  GpioSetFunction (BCM2712_GIO, 32,
++    GpioIsBcm2712D0 () ? GIO_D0_PIN32_ALT_SD2 : GIO_PIN32_ALT_SD2);
+   GpioSetPull (BCM2712_GIO, 32, BCM2712_GPIO_PIN_PULL_UP);
+-  GpioSetFunction (BCM2712_GIO, 33, GIO_PIN33_ALT_SD2);
++  GpioSetFunction (BCM2712_GIO, 33,
++    GpioIsBcm2712D0 () ? GIO_D0_PIN33_ALT_SD2 : GIO_PIN33_ALT_SD2);
+   GpioSetPull (BCM2712_GIO, 33, BCM2712_GPIO_PIN_PULL_UP);
+-  GpioSetFunction (BCM2712_GIO, 34, GIO_PIN34_ALT_SD2);
++  GpioSetFunction (BCM2712_GIO, 34,
++    GpioIsBcm2712D0 () ? GIO_D0_PIN34_ALT_SD2 : GIO_PIN34_ALT_SD2);
+   GpioSetPull (BCM2712_GIO, 34, BCM2712_GPIO_PIN_PULL_UP);
+-  GpioSetFunction (BCM2712_GIO, 35, GIO_PIN35_ALT_SD2);
++  GpioSetFunction (BCM2712_GIO, 35,
++    GpioIsBcm2712D0 () ? GIO_D0_PIN35_ALT_SD2 : GIO_PIN35_ALT_SD2);
+   GpioSetPull (BCM2712_GIO, 35, BCM2712_GPIO_PIN_PULL_UP);
+ 
+   // wl_on_reg
+-- 
+2.56.1
+

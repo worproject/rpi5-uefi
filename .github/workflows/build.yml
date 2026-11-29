@@ -16,6 +16,8 @@ on:
 env:
   RPI_FIRMWARE_URL: https://github.com/raspberrypi/firmware/
   DTB_VERSION: 1e403e23baab5673f0494a200f57cd01287d5b1a
+  # The first firmware release with the BCM2712 D0 device tree.
+  DTB_D0_VERSION: f01fa5fa89d9628d15d148c545b078f8ec19c643
 
 jobs:
   build:
@@ -90,6 +92,7 @@ jobs:
       - name: Download Raspberry Pi support files
         run: |
           curl -O -L ${{ env.RPI_FIRMWARE_URL }}/raw/${{ env.DTB_VERSION }}/boot/bcm2712-rpi-5-b.dtb
+          curl -O -L ${{ env.RPI_FIRMWARE_URL }}/raw/${{ env.DTB_D0_VERSION }}/boot/bcm2712d0-rpi-5-b.dtb
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

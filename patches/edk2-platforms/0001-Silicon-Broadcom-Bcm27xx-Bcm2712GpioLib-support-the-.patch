@@ -1,0 +1,726 @@
+From c0a731244694a70f44dfbb19eecd766eada1bed0 Mon Sep 17 00:00:00 2001
+From: Gregory Price <gourry@gourry.net>
+Date: Sat, 28 Nov 2026 20:19:51 -0500
+Subject: [PATCH 1/4] Silicon/Broadcom/Bcm27xx: Bcm2712GpioLib: support the
+ BCM2712 D0 stepping
+
+The D0 stepping of the BCM2712 has smaller pin controllers at the same
+addresses: 0x20 bytes instead of 0x30 for the GIO block and 0x1C instead
+of 0x20 for the AON block, with a different pin map. Using the C0/C1
+tables on D0 writes pad control registers past the end of both blocks
+(for example the pull of GIO 30-35 at offset 0x24, and of AON GIO 5 at
+0x1C). Those writes are not decoded, and the bus error is reported as an
+asynchronous SError that is still pending when the OS unmasks SErrors:
+Linux panics in setup_arch() on D0 boards (ESR 0xbe000011).
+
+Detect the stepping from the SUN_TOP_CTRL product ID (0x2712002x on
+C0/C1, 0x27120030 on D0) in a library constructor, and use D0 tables on
+D0. The tables, and the alternate functions in Bcm2712D0Pinctrl.h, are
+generated from the D0 tables of Raspberry Pi's Linux driver
+(drivers/pinctrl/bcm/pinctrl-bcm2712.c, rpi-6.6.y); the same generator
+reproduces this library's existing C0/C1 tables and Bcm2712Pinctrl.h
+exactly. Every pin control access is also checked against its
+controller's length, so a wrong table entry fails an ASSERT instead of
+faulting the bus.
+
+GpioIsBcm2712D0 () reports the stepping to callers that need the D0
+function numbers. C0/C1 behaviour is unchanged.
+
+The product ID register was found by Paul Oberosler's D0 work
+(https://github.com/paulober/edk2-platforms, b091a1db7b).
+
+Tested on a Raspberry Pi 5 (16 GB, D0): the stock Ubuntu 24.04 kernel
+(6.8.0-147-generic) now boots through ACPI without the SError.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Gregory Price <gourry@gourry.net>
+---
+ .../Include/IndustryStandard/Bcm2712.h        |  14 +
+ .../IndustryStandard/Bcm2712D0Pinctrl.h       | 402 ++++++++++++++++++
+ .../Bcm27xx/Include/Library/Bcm2712GpioLib.h  |  10 +
+ .../Library/Bcm2712GpioLib/Bcm2712GpioLib.c   | 147 +++++++
+ .../Library/Bcm2712GpioLib/Bcm2712GpioLib.inf |   1 +
+ 5 files changed, 574 insertions(+)
+ create mode 100644 Silicon/Broadcom/Bcm27xx/Include/IndustryStandard/Bcm2712D0Pinctrl.h
+
+diff --git a/Silicon/Broadcom/Bcm27xx/Include/IndustryStandard/Bcm2712.h b/Silicon/Broadcom/Bcm27xx/Include/IndustryStandard/Bcm2712.h
+index f2daa41..02ccc6d 100644
+--- a/Silicon/Broadcom/Bcm27xx/Include/IndustryStandard/Bcm2712.h
++++ b/Silicon/Broadcom/Bcm27xx/Include/IndustryStandard/Bcm2712.h
+@@ -28,6 +28,20 @@
+ #define BCM2712_PINCTRL_AON_BASE                          0x107d510700
+ #define BCM2712_PINCTRL_AON_LENGTH                        0x20
+ 
++//
++// The D0 stepping has smaller pin controllers at the same bases.
++//
++#define BCM2712D0_PINCTRL_LENGTH                          0x20
++#define BCM2712D0_PINCTRL_AON_LENGTH                      0x1C
++
++//
++// SUN_TOP_CTRL product ID: chip number in bits [31:16], stepping in [7:0]
++// (0x2712002x on C0/C1, 0x27120030 on D0).
++//
++#define BCM2712_SUN_TOP_CTRL_PRODUCT_ID                   0x1001504004
++#define BCM2712_PRODUCT_ID_MAJOR_REVISION(Id)             (((Id) >> 4) & 0xF)
++#define BCM2712_PRODUCT_ID_MAJOR_REVISION_D0              3
++
+ #define BCM2712_BRCMSTB_SDIO1_HOST_BASE                   0x1000fff000
+ #define BCM2712_BRCMSTB_SDIO1_CFG_BASE                    0x1000fff400
+ #define BCM2712_BRCMSTB_SDIO2_HOST_BASE                   0x1001100000
+diff --git a/Silicon/Broadcom/Bcm27xx/Include/IndustryStandard/Bcm2712D0Pinctrl.h b/Silicon/Broadcom/Bcm27xx/Include/IndustryStandard/Bcm2712D0Pinctrl.h
+new file mode 100644
+index 0000000..34b9136
+--- /dev/null
++++ b/Silicon/Broadcom/Bcm27xx/Include/IndustryStandard/Bcm2712D0Pinctrl.h
+@@ -0,0 +1,402 @@
++/** @file
++ *
++ *  Alternate pin functions of the BCM2712 D0 stepping, whose pin
++ *  controllers differ from C0/C1 (Bcm2712Pinctrl.h). Generated from the
++ *  pin function tables of Raspberry Pi's Linux driver
++ *  (drivers/pinctrl/bcm/pinctrl-bcm2712.c, rpi-6.6.y).
++ *
++ *  Copyright (c) 2026, Gregory Price <gourry@gourry.net>
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ *
++ **/
++
++#ifndef __BCM2712D0_PINCTRL_H__
++#define __BCM2712D0_PINCTRL_H__
++
++//
++// Supported Alternate Pin Functions
++//
++
++//
++// General Input/Output (GIO), BCM2712 D0
++//
++typedef enum {
++  GIO_D0_PIN1_ALT_VC_I2C0 = 1,
++  GIO_D0_PIN1_ALT_USB_PWR,
++  GIO_D0_PIN1_ALT_GPCLK0,
++  GIO_D0_PIN1_ALT_SD_CARD_E,
++  GIO_D0_PIN1_ALT_VC_SPI3,
++  GIO_D0_PIN1_ALT_SR_EDM_SENSE,
++  GIO_D0_PIN1_ALT_VC_SPI0,
++  GIO_D0_PIN1_ALT_VC_UART0,
++} GIO_D0_PIN1_ALT;
++
++typedef enum {
++  GIO_D0_PIN2_ALT_VC_I2C0 = 1,
++  GIO_D0_PIN2_ALT_USB_PWR,
++  GIO_D0_PIN2_ALT_GPCLK1,
++  GIO_D0_PIN2_ALT_SD_CARD_E,
++  GIO_D0_PIN2_ALT_VC_SPI3,
++  GIO_D0_PIN2_ALT_CLK_OBSERVE,
++  GIO_D0_PIN2_ALT_VC_SPI0,
++  GIO_D0_PIN2_ALT_VC_UART0,
++} GIO_D0_PIN2_ALT;
++
++typedef enum {
++  GIO_D0_PIN3_ALT_VC_I2C3 = 1,
++  GIO_D0_PIN3_ALT_USB_VBUS,
++  GIO_D0_PIN3_ALT_GPCLK2,
++  GIO_D0_PIN3_ALT_SD_CARD_E,
++  GIO_D0_PIN3_ALT_VC_SPI3,
++  GIO_D0_PIN3_ALT_VC_SPI0,
++  GIO_D0_PIN3_ALT_VC_UART0,
++} GIO_D0_PIN3_ALT;
++
++typedef enum {
++  GIO_D0_PIN4_ALT_VC_I2C3 = 1,
++  GIO_D0_PIN4_ALT_VC_PWM1,
++  GIO_D0_PIN4_ALT_VC_SPI3,
++  GIO_D0_PIN4_ALT_SD_CARD_E,
++  GIO_D0_PIN4_ALT_VC_SPI3_2,
++  GIO_D0_PIN4_ALT_VC_SPI0,
++  GIO_D0_PIN4_ALT_VC_UART0,
++} GIO_D0_PIN4_ALT;
++
++typedef enum {
++  GIO_D0_PIN10_ALT_BSC_M3 = 1,
++  GIO_D0_PIN10_ALT_VC_PWM1,
++  GIO_D0_PIN10_ALT_VC_SPI3,
++  GIO_D0_PIN10_ALT_SD_CARD_E,
++  GIO_D0_PIN10_ALT_VC_SPI3_2,
++  GIO_D0_PIN10_ALT_GPCLK0,
++} GIO_D0_PIN10_ALT;
++
++typedef enum {
++  GIO_D0_PIN11_ALT_BSC_M3 = 1,
++  GIO_D0_PIN11_ALT_VC_SPI3,
++  GIO_D0_PIN11_ALT_CLK_OBSERVE,
++  GIO_D0_PIN11_ALT_SD_CARD_C,
++  GIO_D0_PIN11_ALT_GPCLK1,
++} GIO_D0_PIN11_ALT;
++
++typedef enum {
++  GIO_D0_PIN12_ALT_SPI_S = 1,
++  GIO_D0_PIN12_ALT_VC_SPI3,
++  GIO_D0_PIN12_ALT_SD_CARD_C,
++  GIO_D0_PIN12_ALT_SD_CARD_D,
++} GIO_D0_PIN12_ALT;
++
++typedef enum {
++  GIO_D0_PIN13_ALT_SPI_S = 1,
++  GIO_D0_PIN13_ALT_VC_SPI3,
++  GIO_D0_PIN13_ALT_SD_CARD_C,
++  GIO_D0_PIN13_ALT_SD_CARD_D,
++} GIO_D0_PIN13_ALT;
++
++typedef enum {
++  GIO_D0_PIN14_ALT_SPI_S = 1,
++  GIO_D0_PIN14_ALT_UUI,
++  GIO_D0_PIN14_ALT_ARM_JTAG,
++  GIO_D0_PIN14_ALT_VC_PWM0,
++  GIO_D0_PIN14_ALT_VC_I2C0,
++  GIO_D0_PIN14_ALT_SD_CARD_D,
++} GIO_D0_PIN14_ALT;
++
++typedef enum {
++  GIO_D0_PIN15_ALT_SPI_S = 1,
++  GIO_D0_PIN15_ALT_UUI,
++  GIO_D0_PIN15_ALT_ARM_JTAG,
++  GIO_D0_PIN15_ALT_VC_PWM0,
++  GIO_D0_PIN15_ALT_VC_I2C0,
++  GIO_D0_PIN15_ALT_GPCLK0,
++} GIO_D0_PIN15_ALT;
++
++typedef enum {
++  GIO_D0_PIN18_ALT_SD_CARD_F = 1,
++  GIO_D0_PIN18_ALT_VC_PWM1,
++} GIO_D0_PIN18_ALT;
++
++typedef enum {
++  GIO_D0_PIN19_ALT_SD_CARD_F = 1,
++  GIO_D0_PIN19_ALT_USB_PWR,
++  GIO_D0_PIN19_ALT_VC_PWM1,
++} GIO_D0_PIN19_ALT;
++
++typedef enum {
++  GIO_D0_PIN20_ALT_VC_I2C3 = 1,
++  GIO_D0_PIN20_ALT_UUI,
++  GIO_D0_PIN20_ALT_VC_UART0,
++  GIO_D0_PIN20_ALT_ARM_JTAG,
++  GIO_D0_PIN20_ALT_VC_UART2,
++} GIO_D0_PIN20_ALT;
++
++typedef enum {
++  GIO_D0_PIN21_ALT_VC_I2C3 = 1,
++  GIO_D0_PIN21_ALT_UUI,
++  GIO_D0_PIN21_ALT_VC_UART0,
++  GIO_D0_PIN21_ALT_ARM_JTAG,
++  GIO_D0_PIN21_ALT_VC_UART2,
++} GIO_D0_PIN21_ALT;
++
++typedef enum {
++  GIO_D0_PIN22_ALT_SD_CARD_F = 1,
++  GIO_D0_PIN22_ALT_VC_UART0,
++  GIO_D0_PIN22_ALT_VC_I2C3,
++} GIO_D0_PIN22_ALT;
++
++typedef enum {
++  GIO_D0_PIN23_ALT_VC_UART0 = 1,
++  GIO_D0_PIN23_ALT_VC_I2C3,
++} GIO_D0_PIN23_ALT;
++
++typedef enum {
++  GIO_D0_PIN24_ALT_SD_CARD_B = 1,
++  GIO_D0_PIN24_ALT_VC_SPI0,
++  GIO_D0_PIN24_ALT_ARM_JTAG,
++  GIO_D0_PIN24_ALT_UART0,
++  GIO_D0_PIN24_ALT_USB_PWR,
++  GIO_D0_PIN24_ALT_VC_UART2,
++  GIO_D0_PIN24_ALT_VC_UART0,
++} GIO_D0_PIN24_ALT;
++
++typedef enum {
++  GIO_D0_PIN25_ALT_SD_CARD_B = 1,
++  GIO_D0_PIN25_ALT_VC_SPI0,
++  GIO_D0_PIN25_ALT_ARM_JTAG,
++  GIO_D0_PIN25_ALT_UART0,
++  GIO_D0_PIN25_ALT_USB_PWR,
++  GIO_D0_PIN25_ALT_VC_UART2,
++  GIO_D0_PIN25_ALT_VC_UART0,
++} GIO_D0_PIN25_ALT;
++
++typedef enum {
++  GIO_D0_PIN26_ALT_SD_CARD_B = 1,
++  GIO_D0_PIN26_ALT_VC_SPI0,
++  GIO_D0_PIN26_ALT_ARM_JTAG,
++  GIO_D0_PIN26_ALT_UART0,
++  GIO_D0_PIN26_ALT_USB_VBUS,
++  GIO_D0_PIN26_ALT_VC_UART2,
++  GIO_D0_PIN26_ALT_VC_SPI0_2,
++} GIO_D0_PIN26_ALT;
++
++typedef enum {
++  GIO_D0_PIN27_ALT_SD_CARD_B = 1,
++  GIO_D0_PIN27_ALT_VC_SPI0,
++  GIO_D0_PIN27_ALT_ARM_JTAG,
++  GIO_D0_PIN27_ALT_UART0,
++  GIO_D0_PIN27_ALT_VC_UART2,
++  GIO_D0_PIN27_ALT_VC_SPI0_2,
++} GIO_D0_PIN27_ALT;
++
++typedef enum {
++  GIO_D0_PIN28_ALT_SD_CARD_B = 1,
++  GIO_D0_PIN28_ALT_VC_SPI0,
++  GIO_D0_PIN28_ALT_ARM_JTAG,
++  GIO_D0_PIN28_ALT_VC_I2C0,
++  GIO_D0_PIN28_ALT_VC_SPI0_2,
++} GIO_D0_PIN28_ALT;
++
++typedef enum {
++  GIO_D0_PIN29_ALT_ARM_JTAG = 1,
++  GIO_D0_PIN29_ALT_VC_I2C0,
++  GIO_D0_PIN29_ALT_VC_SPI0,
++} GIO_D0_PIN29_ALT;
++
++typedef enum {
++  GIO_D0_PIN30_ALT_SD2 = 1,
++  GIO_D0_PIN30_ALT_GPCLK0,
++  GIO_D0_PIN30_ALT_VC_PWM0,
++} GIO_D0_PIN30_ALT;
++
++typedef enum {
++  GIO_D0_PIN31_ALT_SD2 = 1,
++  GIO_D0_PIN31_ALT_VC_SPI3,
++  GIO_D0_PIN31_ALT_VC_PWM0,
++} GIO_D0_PIN31_ALT;
++
++typedef enum {
++  GIO_D0_PIN32_ALT_SD2 = 1,
++  GIO_D0_PIN32_ALT_VC_SPI3,
++  GIO_D0_PIN32_ALT_VC_UART3,
++} GIO_D0_PIN32_ALT;
++
++typedef enum {
++  GIO_D0_PIN33_ALT_SD2 = 1,
++  GIO_D0_PIN33_ALT_VC_SPI3,
++  GIO_D0_PIN33_ALT_VC_UART3,
++} GIO_D0_PIN33_ALT;
++
++typedef enum {
++  GIO_D0_PIN34_ALT_SD2 = 1,
++  GIO_D0_PIN34_ALT_VC_SPI3,
++  GIO_D0_PIN34_ALT_VC_I2C5,
++} GIO_D0_PIN34_ALT;
++
++typedef enum {
++  GIO_D0_PIN35_ALT_SD2 = 1,
++  GIO_D0_PIN35_ALT_VC_SPI3,
++  GIO_D0_PIN35_ALT_VC_I2C5,
++} GIO_D0_PIN35_ALT;
++
++//
++// Always-On General Input/Output (AON GIO), BCM2712 D0. The SGPIO pins are 32-37, as in
++// the register tables.
++//
++typedef enum {
++  GIO_D0_AON_PIN0_ALT_IR_IN = 1,
++  GIO_D0_AON_PIN0_ALT_VC_SPI0,
++  GIO_D0_AON_PIN0_ALT_VC_UART0,
++  GIO_D0_AON_PIN0_ALT_VC_I2C3,
++  GIO_D0_AON_PIN0_ALT_UART0,
++  GIO_D0_AON_PIN0_ALT_VC_I2C0,
++} GIO_D0_AON_PIN0_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN1_ALT_VC_PWM0 = 1,
++  GIO_D0_AON_PIN1_ALT_VC_SPI0,
++  GIO_D0_AON_PIN1_ALT_VC_UART0,
++  GIO_D0_AON_PIN1_ALT_VC_I2C3,
++  GIO_D0_AON_PIN1_ALT_UART0,
++  GIO_D0_AON_PIN1_ALT_AON_PWM,
++  GIO_D0_AON_PIN1_ALT_VC_I2C0,
++  GIO_D0_AON_PIN1_ALT_VC_PWM1,
++} GIO_D0_AON_PIN1_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN2_ALT_VC_PWM0 = 1,
++  GIO_D0_AON_PIN2_ALT_VC_SPI0,
++  GIO_D0_AON_PIN2_ALT_VC_UART0,
++  GIO_D0_AON_PIN2_ALT_CTL_HDMI_5V,
++  GIO_D0_AON_PIN2_ALT_UART0,
++  GIO_D0_AON_PIN2_ALT_AON_PWM,
++  GIO_D0_AON_PIN2_ALT_IR_IN,
++  GIO_D0_AON_PIN2_ALT_VC_PWM1,
++} GIO_D0_AON_PIN2_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN3_ALT_IR_IN = 1,
++  GIO_D0_AON_PIN3_ALT_VC_SPI0,
++  GIO_D0_AON_PIN3_ALT_VC_UART0,
++  GIO_D0_AON_PIN3_ALT_UART0,
++  GIO_D0_AON_PIN3_ALT_SD_CARD_G,
++  GIO_D0_AON_PIN3_ALT_AON_GPCLK,
++} GIO_D0_AON_PIN3_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN4_ALT_GPCLK0 = 1,
++  GIO_D0_AON_PIN4_ALT_VC_SPI0,
++  GIO_D0_AON_PIN4_ALT_PM_LED_OUT,
++  GIO_D0_AON_PIN4_ALT_AON_PWM,
++  GIO_D0_AON_PIN4_ALT_SD_CARD_G,
++  GIO_D0_AON_PIN4_ALT_VC_PWM0,
++} GIO_D0_AON_PIN4_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN5_ALT_GPCLK1 = 1,
++  GIO_D0_AON_PIN5_ALT_IR_IN,
++  GIO_D0_AON_PIN5_ALT_AON_PWM,
++  GIO_D0_AON_PIN5_ALT_SD_CARD_G,
++  GIO_D0_AON_PIN5_ALT_VC_PWM0,
++} GIO_D0_AON_PIN5_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN6_ALT_UART1 = 1,
++  GIO_D0_AON_PIN6_ALT_VC_UART2,
++  GIO_D0_AON_PIN6_ALT_CTL_HDMI_5V,
++  GIO_D0_AON_PIN6_ALT_GPCLK2,
++  GIO_D0_AON_PIN6_ALT_VC_SPI3,
++} GIO_D0_AON_PIN6_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN8_ALT_UART1 = 1,
++  GIO_D0_AON_PIN8_ALT_VC_UART2,
++  GIO_D0_AON_PIN8_ALT_CTL_HDMI_5V,
++  GIO_D0_AON_PIN8_ALT_VC_SPI0,
++  GIO_D0_AON_PIN8_ALT_VC_SPI3,
++} GIO_D0_AON_PIN8_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN9_ALT_UART1 = 1,
++  GIO_D0_AON_PIN9_ALT_VC_UART2,
++  GIO_D0_AON_PIN9_ALT_VC_UART0,
++  GIO_D0_AON_PIN9_ALT_AON_PWM,
++  GIO_D0_AON_PIN9_ALT_VC_SPI0,
++  GIO_D0_AON_PIN9_ALT_VC_UART2_2,
++  GIO_D0_AON_PIN9_ALT_VC_SPI3,
++} GIO_D0_AON_PIN9_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN12_ALT_UART1 = 1,
++  GIO_D0_AON_PIN12_ALT_VC_UART2,
++  GIO_D0_AON_PIN12_ALT_VC_UART0,
++  GIO_D0_AON_PIN12_ALT_VC_SPI0,
++  GIO_D0_AON_PIN12_ALT_USB_PWR,
++  GIO_D0_AON_PIN12_ALT_VC_UART2_2,
++  GIO_D0_AON_PIN12_ALT_VC_SPI3,
++} GIO_D0_AON_PIN12_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN13_ALT_BSC_M1 = 1,
++  GIO_D0_AON_PIN13_ALT_VC_UART0,
++  GIO_D0_AON_PIN13_ALT_UUI,
++  GIO_D0_AON_PIN13_ALT_VC_SPI0,
++  GIO_D0_AON_PIN13_ALT_ARM_JTAG,
++  GIO_D0_AON_PIN13_ALT_VC_UART2,
++  GIO_D0_AON_PIN13_ALT_VC_I2C3,
++} GIO_D0_AON_PIN13_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN14_ALT_BSC_M1 = 1,
++  GIO_D0_AON_PIN14_ALT_AON_GPCLK,
++  GIO_D0_AON_PIN14_ALT_VC_UART0,
++  GIO_D0_AON_PIN14_ALT_UUI,
++  GIO_D0_AON_PIN14_ALT_VC_SPI0,
++  GIO_D0_AON_PIN14_ALT_ARM_JTAG,
++  GIO_D0_AON_PIN14_ALT_VC_UART2,
++  GIO_D0_AON_PIN14_ALT_VC_I2C3,
++} GIO_D0_AON_PIN14_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN32_ALT_HDMI_TX0_BSC = 1,
++  GIO_D0_AON_PIN32_ALT_HDMI_TX0_AUTO_I2C,
++  GIO_D0_AON_PIN32_ALT_BSC_M0,
++  GIO_D0_AON_PIN32_ALT_VC_I2C0,
++} GIO_D0_AON_PIN32_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN33_ALT_HDMI_TX0_BSC = 1,
++  GIO_D0_AON_PIN33_ALT_HDMI_TX0_AUTO_I2C,
++  GIO_D0_AON_PIN33_ALT_BSC_M0,
++  GIO_D0_AON_PIN33_ALT_VC_I2C0,
++} GIO_D0_AON_PIN33_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN34_ALT_HDMI_TX1_BSC = 1,
++  GIO_D0_AON_PIN34_ALT_HDMI_TX1_AUTO_I2C,
++  GIO_D0_AON_PIN34_ALT_BSC_M1,
++  GIO_D0_AON_PIN34_ALT_VC_I2C0,
++  GIO_D0_AON_PIN34_ALT_CTL_HDMI_5V,
++} GIO_D0_AON_PIN34_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN35_ALT_HDMI_TX1_BSC = 1,
++  GIO_D0_AON_PIN35_ALT_HDMI_TX1_AUTO_I2C,
++  GIO_D0_AON_PIN35_ALT_BSC_M1,
++  GIO_D0_AON_PIN35_ALT_VC_I2C0,
++} GIO_D0_AON_PIN35_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN36_ALT_AVS_PMU_BSC = 1,
++  GIO_D0_AON_PIN36_ALT_BSC_M2,
++  GIO_D0_AON_PIN36_ALT_VC_I2C3,
++  GIO_D0_AON_PIN36_ALT_CTL_HDMI_5V,
++} GIO_D0_AON_PIN36_ALT;
++
++typedef enum {
++  GIO_D0_AON_PIN37_ALT_AVS_PMU_BSC = 1,
++  GIO_D0_AON_PIN37_ALT_BSC_M2,
++  GIO_D0_AON_PIN37_ALT_VC_I2C3,
++} GIO_D0_AON_PIN37_ALT;
++
++#endif // __BCM2712D0_PINCTRL_H__
+diff --git a/Silicon/Broadcom/Bcm27xx/Include/Library/Bcm2712GpioLib.h b/Silicon/Broadcom/Bcm27xx/Include/Library/Bcm2712GpioLib.h
+index 6109fcc..2f24741 100644
+--- a/Silicon/Broadcom/Bcm27xx/Include/Library/Bcm2712GpioLib.h
++++ b/Silicon/Broadcom/Bcm27xx/Include/Library/Bcm2712GpioLib.h
+@@ -100,4 +100,14 @@ GpioSetDirection (
+   IN  BCM2712_GPIO_PIN_DIRECTION      Direction
+   );
+ 
++/**
++  Whether the SoC is the BCM2712 D0 stepping, whose pin controllers (and
++  so alternate function numbers, see Bcm2712D0Pinctrl.h) differ from C0/C1.
++**/
++BOOLEAN
++EFIAPI
++GpioIsBcm2712D0 (
++  VOID
++  );
++
+ #endif // __BCM2712_GPIO_LIB_H__
+diff --git a/Silicon/Broadcom/Bcm27xx/Library/Bcm2712GpioLib/Bcm2712GpioLib.c b/Silicon/Broadcom/Bcm27xx/Library/Bcm2712GpioLib/Bcm2712GpioLib.c
+index 2d9019e..0de600c 100644
+--- a/Silicon/Broadcom/Bcm27xx/Library/Bcm2712GpioLib/Bcm2712GpioLib.c
++++ b/Silicon/Broadcom/Bcm27xx/Library/Bcm2712GpioLib/Bcm2712GpioLib.c
+@@ -36,6 +36,7 @@ typedef struct {
+ typedef struct {
+   EFI_PHYSICAL_ADDRESS         GioBase;
+   EFI_PHYSICAL_ADDRESS         PinctrlBase;
++  UINT32                       PinctrlLength;
+   BCM2712_PINCTRL_REGISTERS    *PinctrlRegisters;
+   UINT32                       PinCount;
+ } BCM2712_GPIO_CONTROLLER;
+@@ -149,20 +150,158 @@ STATIC BCM2712_PINCTRL_REGISTERS Bcm2712PinctrlGioAonRegisters[] = {
+   [37] = { .MuxReg = 0x8, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
+ };
+ 
++//
++// BCM2712 D0 GIO pin control (generated from Linux pinctrl-bcm2712.c)
++//
++STATIC BCM2712_PINCTRL_REGISTERS Bcm2712D0PinctrlGioRegisters[] = {
++  [0] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [1] = { .MuxReg = 0x0, .MuxBit = 0, .CtlReg = 0x10, .CtlBit = 10 },
++  [2] = { .MuxReg = 0x0, .MuxBit = 4, .CtlReg = 0x10, .CtlBit = 12 },
++  [3] = { .MuxReg = 0x0, .MuxBit = 8, .CtlReg = 0x10, .CtlBit = 14 },
++  [4] = { .MuxReg = 0x0, .MuxBit = 12, .CtlReg = 0x10, .CtlBit = 16 },
++  [5] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [6] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [7] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [8] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [9] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [10] = { .MuxReg = 0x0, .MuxBit = 16, .CtlReg = 0x10, .CtlBit = 18 },
++  [11] = { .MuxReg = 0x0, .MuxBit = 20, .CtlReg = 0x10, .CtlBit = 20 },
++  [12] = { .MuxReg = 0x0, .MuxBit = 24, .CtlReg = 0x10, .CtlBit = 22 },
++  [13] = { .MuxReg = 0x0, .MuxBit = 28, .CtlReg = 0x10, .CtlBit = 24 },
++  [14] = { .MuxReg = 0x4, .MuxBit = 0, .CtlReg = 0x10, .CtlBit = 26 },
++  [15] = { .MuxReg = 0x4, .MuxBit = 4, .CtlReg = 0x10, .CtlBit = 28 },
++  [16] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [17] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [18] = { .MuxReg = 0x4, .MuxBit = 8, .CtlReg = 0x14, .CtlBit = 0 },
++  [19] = { .MuxReg = 0x4, .MuxBit = 12, .CtlReg = 0x14, .CtlBit = 2 },
++  [20] = { .MuxReg = 0x4, .MuxBit = 16, .CtlReg = 0x14, .CtlBit = 4 },
++  [21] = { .MuxReg = 0x4, .MuxBit = 20, .CtlReg = 0x14, .CtlBit = 6 },
++  [22] = { .MuxReg = 0x4, .MuxBit = 24, .CtlReg = 0x14, .CtlBit = 8 },
++  [23] = { .MuxReg = 0x4, .MuxBit = 28, .CtlReg = 0x14, .CtlBit = 10 },
++  [24] = { .MuxReg = 0x8, .MuxBit = 0, .CtlReg = 0x14, .CtlBit = 12 },
++  [25] = { .MuxReg = 0x8, .MuxBit = 4, .CtlReg = 0x14, .CtlBit = 14 },
++  [26] = { .MuxReg = 0x8, .MuxBit = 8, .CtlReg = 0x14, .CtlBit = 16 },
++  [27] = { .MuxReg = 0x8, .MuxBit = 12, .CtlReg = 0x14, .CtlBit = 18 },
++  [28] = { .MuxReg = 0x8, .MuxBit = 16, .CtlReg = 0x14, .CtlBit = 20 },
++  [29] = { .MuxReg = 0x8, .MuxBit = 20, .CtlReg = 0x14, .CtlBit = 22 },
++  [30] = { .MuxReg = 0x8, .MuxBit = 24, .CtlReg = 0x14, .CtlBit = 24 },
++  [31] = { .MuxReg = 0x8, .MuxBit = 28, .CtlReg = 0x14, .CtlBit = 26 },
++  [32] = { .MuxReg = 0xC, .MuxBit = 0, .CtlReg = 0x14, .CtlBit = 28 },
++  [33] = { .MuxReg = 0xC, .MuxBit = 4, .CtlReg = 0x18, .CtlBit = 0 },
++  [34] = { .MuxReg = 0xC, .MuxBit = 8, .CtlReg = 0x18, .CtlBit = 2 },
++  [35] = { .MuxReg = 0xC, .MuxBit = 12, .CtlReg = 0x18, .CtlBit = 4 },
++  [36] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = 0x18, .CtlBit = 6 },
++  [37] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = 0x18, .CtlBit = 8 },
++  [38] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = 0x18, .CtlBit = 10 },
++  [39] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = 0x18, .CtlBit = 12 },
++  [40] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = 0x18, .CtlBit = 14 },
++  [41] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = 0x18, .CtlBit = 16 },
++  [42] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = 0x18, .CtlBit = 18 },
++  [43] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = 0x18, .CtlBit = 20 },
++  [44] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = 0x18, .CtlBit = 22 },
++  [45] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = 0x18, .CtlBit = 24 },
++  [46] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = 0x18, .CtlBit = 26 },
++};
++
++//
++// BCM2712 D0 AON GIO pin control (generated from Linux pinctrl-bcm2712.c)
++//
++STATIC BCM2712_PINCTRL_REGISTERS Bcm2712D0PinctrlGioAonRegisters[] = {
++  [0] = { .MuxReg = 0xC, .MuxBit = 0, .CtlReg = 0x14, .CtlBit = 18 },
++  [1] = { .MuxReg = 0xC, .MuxBit = 4, .CtlReg = 0x14, .CtlBit = 20 },
++  [2] = { .MuxReg = 0xC, .MuxBit = 8, .CtlReg = 0x14, .CtlBit = 22 },
++  [3] = { .MuxReg = 0xC, .MuxBit = 12, .CtlReg = 0x14, .CtlBit = 24 },
++  [4] = { .MuxReg = 0xC, .MuxBit = 16, .CtlReg = 0x14, .CtlBit = 26 },
++  [5] = { .MuxReg = 0xC, .MuxBit = 20, .CtlReg = 0x14, .CtlBit = 28 },
++  [6] = { .MuxReg = 0xC, .MuxBit = 24, .CtlReg = 0x18, .CtlBit = 0 },
++  [7] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [8] = { .MuxReg = 0xC, .MuxBit = 28, .CtlReg = 0x18, .CtlBit = 2 },
++  [9] = { .MuxReg = 0x10, .MuxBit = 0, .CtlReg = 0x18, .CtlBit = 4 },
++  [10] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [11] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [12] = { .MuxReg = 0x10, .MuxBit = 4, .CtlReg = 0x18, .CtlBit = 6 },
++  [13] = { .MuxReg = 0x10, .MuxBit = 8, .CtlReg = 0x18, .CtlBit = 8 },
++  [14] = { .MuxReg = 0x10, .MuxBit = 12, .CtlReg = 0x18, .CtlBit = 10 },
++  [15] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [16] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [17] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [18] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [19] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [20] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [21] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [22] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [23] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [24] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [25] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [26] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [27] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [28] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [29] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [30] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [31] = { .MuxReg = PINCTRL_REG_UNUSED, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [32] = { .MuxReg = 0x0, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [33] = { .MuxReg = 0x0, .MuxBit = 4, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [34] = { .MuxReg = 0x0, .MuxBit = 8, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [35] = { .MuxReg = 0x0, .MuxBit = 12, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [36] = { .MuxReg = 0x4, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++  [37] = { .MuxReg = 0x8, .MuxBit = 0, .CtlReg = PINCTRL_REG_UNUSED, .CtlBit = 0 },
++};
++
+ STATIC BCM2712_GPIO_CONTROLLER Controllers[BCM2712_GIO_COUNT] = {
+   {
+     .GioBase            = BCM2712_BRCMSTB_GIO_BASE,
+     .PinctrlBase        = BCM2712_PINCTRL_BASE,
++    .PinctrlLength      = BCM2712_PINCTRL_LENGTH,
+     .PinctrlRegisters   = Bcm2712PinctrlGioRegisters,
+     .PinCount           = ARRAY_SIZE (Bcm2712PinctrlGioRegisters)
+   }, {
+     .GioBase            = BCM2712_BRCMSTB_GIO_AON_BASE,
+     .PinctrlBase        = BCM2712_PINCTRL_AON_BASE,
++    .PinctrlLength      = BCM2712_PINCTRL_AON_LENGTH,
+     .PinctrlRegisters   = Bcm2712PinctrlGioAonRegisters,
+     .PinCount           = ARRAY_SIZE (Bcm2712PinctrlGioAonRegisters)
+   }
+ };
+ 
++STATIC BOOLEAN  mIsD0;
++
++/**
++  Select the D0 pin controller tables when running on the D0 stepping.
++
++  @retval RETURN_SUCCESS  Always.
++**/
++RETURN_STATUS
++EFIAPI
++Bcm2712GpioLibConstructor (
++  VOID
++  )
++{
++  UINT32  ProductId;
++
++  ProductId = MmioRead32 (BCM2712_SUN_TOP_CTRL_PRODUCT_ID);
++  mIsD0 = BCM2712_PRODUCT_ID_MAJOR_REVISION (ProductId) == BCM2712_PRODUCT_ID_MAJOR_REVISION_D0;
++
++  if (mIsD0) {
++    Controllers[BCM2712_GIO].PinctrlLength        = BCM2712D0_PINCTRL_LENGTH;
++    Controllers[BCM2712_GIO].PinctrlRegisters     = Bcm2712D0PinctrlGioRegisters;
++    Controllers[BCM2712_GIO].PinCount             = ARRAY_SIZE (Bcm2712D0PinctrlGioRegisters);
++    Controllers[BCM2712_GIO_AON].PinctrlLength    = BCM2712D0_PINCTRL_AON_LENGTH;
++    Controllers[BCM2712_GIO_AON].PinctrlRegisters = Bcm2712D0PinctrlGioAonRegisters;
++    Controllers[BCM2712_GIO_AON].PinCount         = ARRAY_SIZE (Bcm2712D0PinctrlGioAonRegisters);
++  }
++
++  return RETURN_SUCCESS;
++}
++
++BOOLEAN
++EFIAPI
++GpioIsBcm2712D0 (
++  VOID
++  )
++{
++  return mIsD0;
++}
++
+ #define GPIOLIB_ASSERT_OR_FAIL(Expression, FailAction) \
+   do { \
+     ASSERT(Expression); \
+@@ -176,6 +315,10 @@ STATIC BCM2712_GPIO_CONTROLLER Controllers[BCM2712_GIO_COUNT] = {
+                           && (Pin < Controllers[Type].PinCount), \
+                           FailAction)
+ 
++#define GPIOLIB_ASSERT_REG_IN_RANGE(Controller, Reg, FailAction) \
++  GPIOLIB_ASSERT_OR_FAIL ((Reg) + sizeof (UINT32) <= (Controller)->PinctrlLength, \
++                          FailAction)
++
+ UINT8
+ EFIAPI
+ GpioGetFunction (
+@@ -193,6 +336,7 @@ GpioGetFunction (
+   Regs = &Controller->PinctrlRegisters[Pin];
+ 
+   GPIOLIB_ASSERT_OR_FAIL (Regs->MuxReg != PINCTRL_REG_UNUSED, return Value);
++  GPIOLIB_ASSERT_REG_IN_RANGE (Controller, Regs->MuxReg, return Value);
+ 
+   Value = MmioRead32 (Controller->PinctrlBase + Regs->MuxReg);
+ 
+@@ -216,6 +360,7 @@ GpioSetFunction (
+   Regs = &Controller->PinctrlRegisters[Pin];
+ 
+   GPIOLIB_ASSERT_OR_FAIL (Regs->MuxReg != PINCTRL_REG_UNUSED, return);
++  GPIOLIB_ASSERT_REG_IN_RANGE (Controller, Regs->MuxReg, return);
+ 
+   MmioAndThenOr32 (Controller->PinctrlBase + Regs->MuxReg,
+                    ~(BCM2712_PINCTRL_FSEL_MASK << Regs->MuxBit),
+@@ -239,6 +384,7 @@ GpioGetPull (
+   Regs = &Controller->PinctrlRegisters[Pin];
+ 
+   GPIOLIB_ASSERT_OR_FAIL (Regs->CtlReg != PINCTRL_REG_UNUSED, return Value);
++  GPIOLIB_ASSERT_REG_IN_RANGE (Controller, Regs->CtlReg, return Value);
+ 
+   Value = MmioRead32 (Controller->PinctrlBase + Regs->CtlReg);
+ 
+@@ -267,6 +413,7 @@ GpioSetPull (
+                           return);
+ 
+   GPIOLIB_ASSERT_OR_FAIL (Regs->CtlReg != PINCTRL_REG_UNUSED, return);
++  GPIOLIB_ASSERT_REG_IN_RANGE (Controller, Regs->CtlReg, return);
+ 
+   MmioAndThenOr32 (Controller->PinctrlBase + Regs->CtlReg,
+                    ~(BCM2712_PINCTRL_PULL_MASK << Regs->CtlBit),
+diff --git a/Silicon/Broadcom/Bcm27xx/Library/Bcm2712GpioLib/Bcm2712GpioLib.inf b/Silicon/Broadcom/Bcm27xx/Library/Bcm2712GpioLib/Bcm2712GpioLib.inf
+index 821c019..a67485d 100644
+--- a/Silicon/Broadcom/Bcm27xx/Library/Bcm2712GpioLib/Bcm2712GpioLib.inf
++++ b/Silicon/Broadcom/Bcm27xx/Library/Bcm2712GpioLib/Bcm2712GpioLib.inf
+@@ -13,6 +13,7 @@
+   MODULE_TYPE                    = BASE
+   VERSION_STRING                 = 1.0
+   LIBRARY_CLASS                  = Bcm2712GpioLib
++  CONSTRUCTOR                    = Bcm2712GpioLibConstructor
+ 
+ [Sources]
+   Bcm2712GpioLib.c
+-- 
+2.56.1
+
